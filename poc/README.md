@@ -9,6 +9,8 @@ Independent of the Mixti runtime.
   `poc/run-adjustments.sh`，结果见 `poc/RESULTS-adjustments.md`，任务 1 崩溃证据见
   `poc/logs/adjust-crashes/README.md`。
 - **Hash/slack 补测**：`poc/run-hash-slack.sh`，结果见 `poc/RESULTS-hash-slack.md`。
+- **Stage 3**（LiveInstanceSource/自建容器、并发换血、in-flight 行为、30 分钟 soak）：`poc/run-stage3.sh`，
+  结果见 `poc/RESULTS-stage3.md`。
 
 ```bash
 poc/run-matrix.sh
