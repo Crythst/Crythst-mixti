@@ -19,7 +19,7 @@ RESERVE_VERIFY_OBJECTS="${RESERVE_VERIFY_OBJECTS:-5}"
 mkdir -p "$LOGS" "$BUILD/lib" "$BUILD/agent-classes"
 
 echo "== Compiling project main classes =="
-JAVA_HOME="$JDK25" "$PROJECT/gradlew" -p "$PROJECT" -q compileJava \
+JAVA_HOME="$JDK25" "$PROJECT/glasew" -q compileJava \
     > "$LOGS/adjust-compile-project.log" 2>&1 || {
         echo "Project compile failed"; tail -60 "$LOGS/adjust-compile-project.log"; exit 1;
     }

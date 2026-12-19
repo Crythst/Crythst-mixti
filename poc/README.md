@@ -11,6 +11,8 @@ Independent of the Mixti runtime.
 - **Hash/slack 补测**：`poc/run-hash-slack.sh`，结果见 `poc/RESULTS-hash-slack.md`。
 - **Stage 3**（LiveInstanceSource/自建容器、并发换血、in-flight 行为、30 分钟 soak）：`poc/run-stage3.sh`，
   结果见 `poc/RESULTS-stage3.md`。
+- **Stage 4**（已加载目标类的 klass-swap 影子类生成、new 点重写、显式批量换血与负面/集成测试）：
+  `poc/run-stage4.sh`（使用 `./glasew`），结果见 `poc/RESULTS-stage4.md`。
 
 ```bash
 poc/run-matrix.sh

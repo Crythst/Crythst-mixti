@@ -160,8 +160,8 @@ MixtiRuntime.register(loader, "com.example.MixinName"); // 按类名 + ClassLoad
 要求 **JDK 25**。
 
 ```bash
-./gradlew test
-./gradlew build
+./glasew test
+./glasew build
 ```
 
 测试覆盖：

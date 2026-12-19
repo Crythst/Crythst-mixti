@@ -54,6 +54,14 @@ public class ContainerLiveInstanceSource implements LiveInstanceSource {
 
     @Override
     public List<Object> snapshot(Class<?> targetClass) {
+        return snapshotRoots(roots, targetClass);
+    }
+
+    /** Scans an arbitrary root snapshot (used by instrumented/adapter sources). */
+    public static List<Object> snapshotRoots(Iterable<?> roots, Class<?> targetClass) {
+        if (roots == null) {
+            throw new IllegalArgumentException("roots is required");
+        }
         if (targetClass == null) {
             throw new IllegalArgumentException("targetClass is required");
         }

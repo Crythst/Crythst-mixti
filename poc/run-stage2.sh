@@ -16,7 +16,7 @@ G1_OBJECTS="${G1_OBJECTS:-80}"
 mkdir -p "$LOGS" "$BUILD/classes" "$BUILD/agent-classes"
 
 echo "== Compiling project main classes (shadow package) =="
-JAVA_HOME="$JDK25" "$PROJECT/gradlew" -p "$PROJECT" -q compileJava \
+JAVA_HOME="$JDK25" "$PROJECT/glasew" -q compileJava \
     > "$LOGS/stage2-compile-project.log" 2>&1 || {
         echo "Project compile failed"; tail -60 "$LOGS/stage2-compile-project.log"; exit 1;
     }

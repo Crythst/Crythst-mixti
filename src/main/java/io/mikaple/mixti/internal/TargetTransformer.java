@@ -110,6 +110,51 @@ public final class TargetTransformer implements Opcodes {
         return new TransformResult(cw.toByteArray(), schemaNeeded);
     }
 
+    /**
+     * Patches only method bodies of an already-loaded target class; schema members
+     * (interfaces/accessors/merged methods) are handled by the separate shadow class.
+     * The load-time path above is untouched.
+     */
+    public static byte[] transformMethodsOnly(String targetInternalName, byte[] classBytes,
+                                              List<MixinPlan> plans, ClassLoader loader) {
+        if (plans == null || plans.isEmpty()) {
+            return classBytes;
+        }
+        ClassNode target = new ClassNode();
+        new ClassReader(classBytes).accept(target, 0);
+        List<MixinPlan> ordered = new ArrayList<>(plans);
+        ordered.sort(Comparator.comparingInt(MixinPlan::priority).reversed()
+                .thenComparingLong(MixinPlan::sequence));
+        Type targetType = Type.getObjectType(targetInternalName);
+        Map<MethodNode, List<ResolvedOp>> opsByMethod = new IdentityHashMap<>();
+        List<MethodNode> orderedMethods = new ArrayList<>();
+        SchemaOps schema = new SchemaOps();
+        for (MixinPlan plan : ordered) {
+            collectPlan(target, targetType, plan, opsByMethod, orderedMethods, schema);
+        }
+        if (opsByMethod.isEmpty()) {
+            return classBytes;
+        }
+        for (List<ResolvedOp> ops : opsByMethod.values()) {
+            for (ResolvedOp op : ops) {
+                if (op.spec.kind == MixinDefinition.Kind.WRAP_METHOD) {
+                    throw new MixtiException("Target " + targetInternalName.replace('/', '.')
+                            + " is already loaded: @WrapMethod is not supported by the klass-swap shadow path");
+                }
+            }
+        }
+        for (MethodNode method : orderedMethods) {
+            List<ResolvedOp> ops = opsByMethod.get(method);
+            if (ops == null || ops.isEmpty()) {
+                continue;
+            }
+            new MethodPatcher(target, method, ops, targetType, loader).patch();
+        }
+        ClassWriter cw = new AsmUtil.SafeClassWriter(loader, ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
+        target.accept(cw);
+        return cw.toByteArray();
+    }
+
     // ------------------------------------------------------------------
     // Plan collection and validation
     // ------------------------------------------------------------------
@@ -674,12 +719,12 @@ public final class TargetTransformer implements Opcodes {
     private record ShareSlot(String key, Type type, int slot, int[] allocated) {
     }
 
-    private static final class SchemaOps {
+    public static final class SchemaOps {
         final Set<String> interfaces = new LinkedHashSet<>();
         final List<AccessorContribution> accessors = new ArrayList<>();
         final List<MethodContribution> mergedMethods = new ArrayList<>();
 
-        void addFromMixin(MixinDefinition def, MixinPlan plan) {
+        public void addFromMixin(MixinDefinition def, MixinPlan plan) {
             if (def.isInterface) {
                 interfaces.add(def.mixinInternalName);
             } else {
@@ -711,7 +756,7 @@ public final class TargetTransformer implements Opcodes {
             }
         }
 
-        boolean wouldChange(ClassNode target) {
+        public boolean wouldChange(ClassNode target) {
             for (String iface : interfaces) {
                 if (!target.interfaces.contains(iface)) {
                     return true;
@@ -730,14 +775,24 @@ public final class TargetTransformer implements Opcodes {
             return false;
         }
 
-        void apply(ClassNode target, Type targetType) {
+        public void apply(ClassNode target, Type targetType) {
+            applyInternal(target, targetType, target);
+        }
+
+        /** Applies only the merged interfaces/methods to a standalone shadow subclass. */
+        public void applyToShadow(ClassNode shadow, Type targetType, ClassNode baseTarget) {
+            applyInternal(shadow, targetType, baseTarget);
+        }
+
+        private void applyInternal(ClassNode target, Type targetType, ClassNode baseTarget) {
             for (String iface : interfaces) {
                 if (!target.interfaces.contains(iface)) {
                     target.interfaces.add(iface);
                 }
             }
             for (AccessorContribution a : accessors) {
-                if (findMethod(target, a.spec.methodName, a.spec.methodDesc) != null) {
+                if (findMethod(baseTarget, a.spec.methodName, a.spec.methodDesc) != null
+                        || findMethod(target, a.spec.methodName, a.spec.methodDesc) != null) {
                     continue;
                 }
                 MethodNode m = new MethodNode(ACC_PUBLIC | (a.spec.methodStatic ? ACC_STATIC : 0),
@@ -760,7 +815,8 @@ public final class TargetTransformer implements Opcodes {
             }
             for (MethodContribution contribution : mergedMethods) {
                 MethodNode src = contribution.method;
-                if (findMethod(target, src.name, src.desc) != null) {
+                if (findMethod(baseTarget, src.name, src.desc) != null
+                        || findMethod(target, src.name, src.desc) != null) {
                     continue;
                 }
                 boolean isStatic = (src.access & ACC_STATIC) != 0;

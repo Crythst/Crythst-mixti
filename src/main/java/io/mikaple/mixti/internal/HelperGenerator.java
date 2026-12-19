@@ -42,6 +42,15 @@ public final class HelperGenerator implements Opcodes {
 
     public static byte[] generate(MixinDefinition def, String targetInternalName,
                                   String helperInternalName, ClassLoader loader) {
+        return generate(def, targetInternalName, helperInternalName, loader, false);
+    }
+
+    /**
+     * @param fastSideTable when true (Stage 4 loaded-schema path), mixin-private
+     *                      instance fields use FastSideTableMode instead of ShadowSupport.
+     */
+    public static byte[] generate(MixinDefinition def, String targetInternalName,
+                                  String helperInternalName, ClassLoader loader, boolean fastSideTable) {
         ClassNode fresh = new ClassNode();
         new ClassReader(def.bytes).accept(fresh, 0);
 
@@ -94,7 +103,7 @@ public final class HelperGenerator implements Opcodes {
         }
 
         emitShadowFieldAccessors(helper, def, targetInternalName, targetType, shadowFields);
-        emitSideFieldAccessors(helper, def, targetType, sideFields);
+        emitSideFieldAccessors(helper, def, targetType, sideFields, fastSideTable);
         emitShadowMethodBridges(helper, def, targetInternalName, targetType, shadowMethods);
         emitAccessorHelpers(helper, def, targetInternalName, targetType, loader);
 
@@ -206,7 +215,8 @@ public final class HelperGenerator implements Opcodes {
     }
 
     private static void emitSideFieldAccessors(ClassNode helper, MixinDefinition def, Type targetType,
-                                               Map<String, FieldAccess> fields) {
+                                               Map<String, FieldAccess> fields, boolean fastSideTable) {
+        String owner = fastSideTable ? "io/mikaple/mixti/shadow/FastSideTableMode" : SHADOW_SUPPORT;
         for (Map.Entry<String, FieldAccess> entry : fields.entrySet()) {
             String name = entry.getKey();
             FieldAccess access = entry.getValue();
@@ -216,7 +226,7 @@ public final class HelperGenerator implements Opcodes {
             getter.instructions.add(new VarInsnNode(ALOAD, 0));
             getter.instructions.add(new LdcInsnNode(def.mixinInternalName));
             getter.instructions.add(new LdcInsnNode(name));
-            AsmUtil.invokeStatic(getter.instructions, SHADOW_SUPPORT, "getSide",
+            AsmUtil.invokeStatic(getter.instructions, owner, "getSide",
                     "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;");
             if (access.type().getSort() != Type.OBJECT && access.type().getSort() != Type.ARRAY) {
                 var present = new org.objectweb.asm.tree.LabelNode();
@@ -236,7 +246,7 @@ public final class HelperGenerator implements Opcodes {
             setter.instructions.add(new LdcInsnNode(name));
             AsmUtil.load(setter.instructions, access.type(), 1);
             AsmUtil.box(setter.instructions, access.type());
-            AsmUtil.invokeStatic(setter.instructions, SHADOW_SUPPORT, "setSide",
+            AsmUtil.invokeStatic(setter.instructions, owner, "setSide",
                     "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V");
             setter.instructions.add(new InsnNode(RETURN));
             helper.methods.add(setter);

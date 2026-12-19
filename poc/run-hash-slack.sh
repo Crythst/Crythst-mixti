@@ -12,7 +12,7 @@ CP="$BUILD/classes:$PROJECT/build/classes/java/main"
 
 mkdir -p "$LOGS" "$BUILD/classes" "$BUILD/agent-classes"
 echo "== Compiling project main classes =="
-JAVA_HOME="$JDK25" "$PROJECT/gradlew" -p "$PROJECT" -q compileJava \
+JAVA_HOME="$JDK25" "$PROJECT/glasew" -q compileJava \
     > "$LOGS/hashslack-compile-project.log" 2>&1 || {
         echo "Project compile failed"; tail -60 "$LOGS/hashslack-compile-project.log"; exit 1;
     }

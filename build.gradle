@@ -22,6 +22,7 @@ dependencies {
     api 'org.ow2.asm:asm:9.10.1'
     api 'org.ow2.asm:asm-tree:9.10.1'
     api 'org.ow2.asm:asm-commons:9.10.1'
+    api 'org.ow2.asm:asm-analysis:9.10.1'
 
     // Original MixinExtras annotations and runtime interfaces (Operation, Local*Ref, ...).
     api 'io.github.llamalad7:mixinextras-common:0.5.3'
