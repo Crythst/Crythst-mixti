@@ -1,0 +1,80 @@
+package poc.shapes;
+
+import io.mikaple.mixti.shadow.ExtMode;
+import io.mikaple.mixti.shadow.FieldLayoutProbe;
+import poc.KlassSwap;
+import java.io.InputStream;
+import java.lang.instrument.Instrumentation;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+
+public class ExtCrashProbe {
+  static volatile Object sink;
+  static void forceGc() throws Exception { for(int i=0;i<4;i++){byte[] b=new byte[256*1024];sink=b;System.gc();Thread.sleep(30);} }
+  public static void main(String[] a) throws Exception {
+    String mode=a.length>0?a[0]:"swap-set";
+    Instrumentation inst=(Instrumentation)System.getProperties().get("poc.instrumentation");
+    Class<?> tc=Class.forName("poc.shapes.AllIntShape");
+    byte[] bytes;
+    try(InputStream in=ExtCrashProbe.class.getResourceAsStream("/poc/shapes/AllIntShapeShadow.class")){bytes=in.readAllBytes();}
+    Class<?> sc=MethodHandles.privateLookupIn(tc, MethodHandles.lookup()).defineClass(bytes);
+    FieldLayoutProbe.LayoutInfo layout=FieldLayoutProbe.probe(tc,sc,inst);
+    KlassSwap swap=KlassSwap.create();
+    ExtMode ext=new ExtMode(sc, layout.extOffset());
+    VarHandle vh=MethodHandles.privateLookupIn(sc, MethodHandles.lookup()).findVarHandle(sc,"$ext",Object.class);
+    int n=30;
+    Object[] objs=new Object[n];
+    boolean createAsShadow=mode.startsWith("direct-old");
+    for(int i=0;i<n;i++) objs[i]= (createAsShadow? sc: tc).getConstructor().newInstance();
+    if (mode.startsWith("swap-young-promote-set")) {
+      for(int i=0;i<n;i++) swap.swap(objs[i],sc);
+      forceGc();
+      System.out.println("promoted-after-swap mode="+mode);
+    } else {
+      forceGc();
+      System.out.println("promoted mode="+mode);
+    }
+    boolean lateAlloc = mode.contains("latealloc");
+    boolean startAllocFirst = (a.length > 1 && a[1].equals("alloc")) || mode.endsWith("-alloc") || mode.equals("swap-set-alloc");
+    if (startAllocFirst && !lateAlloc) {
+      Thread alloc=new Thread(()->{long i=0; while(true){try{byte[] b=new byte[32*1024]; sink=b; if((++i&7)==0) Thread.sleep(1);}catch(Exception e){break;}}});
+      alloc.setDaemon(true); alloc.start();
+    }
+    final class P { int x=42; }
+    if(mode.startsWith("swap-null")){
+      for(int i=0;i<n;i++) swap.swap(objs[i],sc);
+      for(int i=0;i<n;i++) vh.set(objs[i], null);
+    } else if(mode.startsWith("swap-bucket")){
+      for(int i=0;i<n;i++) swap.swap(objs[i],sc);
+      for(int i=0;i<n;i++) ext.set(objs[i],"m","k", new P());
+    } else if(mode.startsWith("direct-old")){
+      for(int i=0;i<n;i++) ext.set(objs[i],"m","k", new P());
+    } else if(mode.startsWith("swap-oldpayload")){
+      Object oldPayload=new P(); Object oldBucket=new P();
+      forceGc();
+      for(int i=0;i<n;i++) swap.swap(objs[i],sc);
+      for(int i=0;i<n;i++) ext.set(objs[i],"m","k", oldPayload);
+    } else if(mode.startsWith("swap-immortal")){
+      String immortal = "IMMORTAL_REFERENCE_VALUE";
+      for(int i=0;i<n;i++) swap.swap(objs[i],sc);
+      for(int i=0;i<n;i++) vh.set(objs[i], immortal);
+    } else if(mode.startsWith("swap-oldbucket")){
+      java.util.concurrent.ConcurrentHashMap<String,Object> bucket = new java.util.concurrent.ConcurrentHashMap<>();
+      bucket.put("m#k", new P());
+      forceGc();
+      for(int i=0;i<n;i++) swap.swap(objs[i],sc);
+      for(int i=0;i<n;i++) vh.set(objs[i], bucket);
+    } else if(mode.startsWith("swap-young-promote-set")){
+      for(int i=0;i<n;i++) ext.set(objs[i],"m","k", new P());
+    } else if(mode.startsWith("swap-set")){
+      for(int i=0;i<n;i++){ swap.swap(objs[i],sc); ext.set(objs[i],"m","k",new P()); }
+    }
+    if (lateAlloc) {
+      Thread alloc=new Thread(()->{long i=0; while(true){try{byte[] b=new byte[32*1024]; sink=b; if((++i&7)==0) Thread.sleep(1);}catch(Exception e){break;}}});
+      alloc.setDaemon(true); alloc.start();
+    }
+    Thread.sleep(300);
+    for(int i=0;i<4;i++){byte[] b=new byte[256*1024];sink=b;System.gc();Thread.sleep(30);}
+    System.out.println("done mode="+mode+" class0="+objs[0].getClass().getName());
+  }
+}

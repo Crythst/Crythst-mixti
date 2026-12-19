@@ -1,0 +1,13 @@
+/usr/lib/jvm/java-25-openjdk/bin/java
+-javaagent:/home/mikaple/Projects/Crythst-mixti/poc/build/poc-agent.jar
+--add-exports
+java.base/jdk.internal.misc=ALL-UNNAMED
+-XX:+UseCompactObjectHeaders
+-XX:+UseG1GC
+-Xmx256m
+-XX:ErrorFile=/home/mikaple/Projects/Crythst-mixti/poc/logs/stage2-safety-JDK25-compact-G1-hs_err_pid%p.log
+-cp
+/home/mikaple/Projects/Crythst-mixti/poc/build/classes:/home/mikaple/Projects/Crythst-mixti/build/classes/java/main
+poc.shapes.Stage2Main
+safety
+80

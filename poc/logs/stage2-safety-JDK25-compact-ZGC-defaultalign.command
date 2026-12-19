@@ -1,0 +1,15 @@
+/usr/lib/jvm/java-25-openjdk/bin/java
+-javaagent:/home/mikaple/Projects/Crythst-mixti/poc/build/poc-agent.jar
+--add-exports
+java.base/jdk.internal.misc=ALL-UNNAMED
+-XX:+UseCompactObjectHeaders
+-XX:+UseZGC
+-Xmx256m
+-XX:ZCollectionInterval=0.05
+-XX:ZCollectionIntervalMinor=0.05
+-XX:ErrorFile=/home/mikaple/Projects/Crythst-mixti/poc/logs/stage2-safety-JDK25-compact-ZGC-defaultalign-hs_err_pid%p.log
+-cp
+/home/mikaple/Projects/Crythst-mixti/poc/build/classes:/home/mikaple/Projects/Crythst-mixti/build/classes/java/main
+poc.shapes.Stage2Main
+safety
+5

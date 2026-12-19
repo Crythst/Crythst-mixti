@@ -1,0 +1,12 @@
+/usr/lib/jvm/java-27-openjdk/bin/java
+-javaagent:/home/mikaple/Projects/Crythst-mixti/poc/build/poc-agent.jar
+--add-exports
+java.base/jdk.internal.misc=ALL-UNNAMED
+-XX:+UseZGC
+-Xmx256m
+-XX:ZCollectionInterval=0.05
+-XX:ZCollectionIntervalMinor=0.05
+-Xlog:gc:file=/home/mikaple/Projects/Crythst-mixti/poc/logs/hashslack-JDK27-compact-ZGC-gc.log
+-cp
+/home/mikaple/Projects/Crythst-mixti/poc/build/classes:/home/mikaple/Projects/Crythst-mixti/build/classes/java/main
+poc.shapes.HashSlackMain

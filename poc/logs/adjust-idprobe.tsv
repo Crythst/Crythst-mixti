@@ -1,0 +1,57 @@
+jdk	head_mode	gc	shape	target_size	shadow_size	max_field_end	tail_slack	handle_offset	handle_size	in_slack	compact	reason
+JDK25	default	G1	all-int	48	48	44	4	44	4	true	false	$id range [44,48) fits existing padding (tailSlack=4, placement=tailSlack)
+JDK25	default	G1	with-long	40	40	33	7	36	4	true	false	$id range [36,40) fits existing padding (tailSlack=7, placement=tailSlack)
+JDK25	default	G1	with-byte	16	24	15	1	16	4	false	false	adding $id grows instance size from 16 to 24
+JDK25	default	G1	multi-level	64	64	60	4	60	4	true	false	$id range [60,64) fits existing padding (tailSlack=4, placement=tailSlack)
+JDK25	default	G1	mc-like-24	112	112	108	4	108	4	true	false	$id range [108,112) fits existing padding (tailSlack=4, placement=tailSlack)
+JDK25	default	G1	mc-like-40	192	192	186	6	188	4	true	false	$id range [188,192) fits existing padding (tailSlack=6, placement=tailSlack)
+JDK25	default	G1	mc-like-56	264	264	257	7	260	4	true	false	$id range [260,264) fits existing padding (tailSlack=7, placement=tailSlack)
+JDK25	default	ZGC	all-int	48	48	44	4	44	4	true	false	$id range [44,48) fits existing padding (tailSlack=4, placement=tailSlack)
+JDK25	default	ZGC	with-long	40	40	33	7	36	4	true	false	$id range [36,40) fits existing padding (tailSlack=7, placement=tailSlack)
+JDK25	default	ZGC	with-byte	16	24	15	1	16	4	false	false	adding $id grows instance size from 16 to 24
+JDK25	default	ZGC	multi-level	72	80	72	0	72	4	false	false	adding $id grows instance size from 72 to 80
+JDK25	default	ZGC	mc-like-24	144	152	144	0	144	4	false	false	adding $id grows instance size from 144 to 152
+JDK25	default	ZGC	mc-like-40	240	248	238	2	240	4	false	false	adding $id grows instance size from 240 to 248
+JDK25	default	ZGC	mc-like-56	344	352	341	3	344	4	false	false	adding $id grows instance size from 344 to 352
+JDK25	compact	G1	all-int	40	48	40	0	40	4	false	true	adding $id grows instance size from 40 to 48
+JDK25	compact	G1	with-long	32	40	29	3	32	4	false	true	adding $id grows instance size from 32 to 40
+JDK25	compact	G1	with-byte	16	16	11	5	12	4	true	true	$id range [12,16) fits existing padding (tailSlack=5, placement=tailSlack)
+JDK25	compact	G1	multi-level	56	64	56	0	56	4	false	true	adding $id grows instance size from 56 to 64
+JDK25	compact	G1	mc-like-24	104	112	104	0	104	4	false	true	adding $id grows instance size from 104 to 112
+JDK25	compact	G1	mc-like-40	184	192	182	2	184	4	false	true	adding $id grows instance size from 184 to 192
+JDK25	compact	G1	mc-like-56	256	264	253	3	256	4	false	true	adding $id grows instance size from 256 to 264
+JDK25	compact	ZGC	all-int	40	48	40	0	40	4	false	true	adding $id grows instance size from 40 to 48
+JDK25	compact	ZGC	with-long	32	40	29	3	32	4	false	true	adding $id grows instance size from 32 to 40
+JDK25	compact	ZGC	with-byte	16	16	11	5	12	4	true	true	$id range [12,16) fits existing padding (tailSlack=5, placement=tailSlack)
+JDK25	compact	ZGC	multi-level	72	72	72	0	52	4	false	true	tailSlack 0 < required 4-byte $id handle
+JDK25	compact	ZGC	mc-like-24	144	144	144	0	108	4	false	true	tailSlack 0 < required 4-byte $id handle
+JDK25	compact	ZGC	mc-like-40	240	240	234	6	236	4	true	true	$id range [236,240) fits existing padding (tailSlack=6, placement=tailSlack)
+JDK25	compact	ZGC	mc-like-56	344	344	337	7	340	4	true	true	$id range [340,344) fits existing padding (tailSlack=7, placement=tailSlack)
+JDK27	default-compact	G1	all-int	40	48	40	0	40	4	false	true	adding $id grows instance size from 40 to 48
+JDK27	default-compact	G1	with-long	32	40	29	3	32	4	false	true	adding $id grows instance size from 32 to 40
+JDK27	default-compact	G1	with-byte	16	16	11	5	12	4	true	true	$id range [12,16) fits existing padding (tailSlack=5, placement=tailSlack)
+JDK27	default-compact	G1	multi-level	56	64	56	0	56	4	false	true	adding $id grows instance size from 56 to 64
+JDK27	default-compact	G1	mc-like-24	104	112	104	0	104	4	false	true	adding $id grows instance size from 104 to 112
+JDK27	default-compact	G1	mc-like-40	184	192	182	2	184	4	false	true	adding $id grows instance size from 184 to 192
+JDK27	default-compact	G1	mc-like-56	256	264	253	3	256	4	false	true	adding $id grows instance size from 256 to 264
+JDK27	default-compact	ZGC	all-int	40	48	40	0	40	4	false	true	adding $id grows instance size from 40 to 48
+JDK27	default-compact	ZGC	with-long	32	40	29	3	32	4	false	true	adding $id grows instance size from 32 to 40
+JDK27	default-compact	ZGC	with-byte	16	16	11	5	12	4	true	true	$id range [12,16) fits existing padding (tailSlack=5, placement=tailSlack)
+JDK27	default-compact	ZGC	multi-level	72	72	72	0	52	4	false	true	tailSlack 0 < required 4-byte $id handle
+JDK27	default-compact	ZGC	mc-like-24	144	144	144	0	108	4	false	true	tailSlack 0 < required 4-byte $id handle
+JDK27	default-compact	ZGC	mc-like-40	240	240	234	6	236	4	true	true	$id range [236,240) fits existing padding (tailSlack=6, placement=tailSlack)
+JDK27	default-compact	ZGC	mc-like-56	344	344	337	7	340	4	true	true	$id range [340,344) fits existing padding (tailSlack=7, placement=tailSlack)
+JDK27	noncompact	G1	all-int	48	48	44	4	44	4	true	false	$id range [44,48) fits existing padding (tailSlack=4, placement=tailSlack)
+JDK27	noncompact	G1	with-long	40	40	33	7	36	4	true	false	$id range [36,40) fits existing padding (tailSlack=7, placement=tailSlack)
+JDK27	noncompact	G1	with-byte	16	24	15	1	16	4	false	false	adding $id grows instance size from 16 to 24
+JDK27	noncompact	G1	multi-level	64	64	60	4	60	4	true	false	$id range [60,64) fits existing padding (tailSlack=4, placement=tailSlack)
+JDK27	noncompact	G1	mc-like-24	112	112	108	4	108	4	true	false	$id range [108,112) fits existing padding (tailSlack=4, placement=tailSlack)
+JDK27	noncompact	G1	mc-like-40	192	192	186	6	188	4	true	false	$id range [188,192) fits existing padding (tailSlack=6, placement=tailSlack)
+JDK27	noncompact	G1	mc-like-56	264	264	257	7	260	4	true	false	$id range [260,264) fits existing padding (tailSlack=7, placement=tailSlack)
+JDK27	noncompact	ZGC	all-int	48	48	44	4	44	4	true	false	$id range [44,48) fits existing padding (tailSlack=4, placement=tailSlack)
+JDK27	noncompact	ZGC	with-long	40	40	33	7	36	4	true	false	$id range [36,40) fits existing padding (tailSlack=7, placement=tailSlack)
+JDK27	noncompact	ZGC	with-byte	16	24	15	1	16	4	false	false	adding $id grows instance size from 16 to 24
+JDK27	noncompact	ZGC	multi-level	72	80	72	0	72	4	false	false	adding $id grows instance size from 72 to 80
+JDK27	noncompact	ZGC	mc-like-24	144	152	144	0	144	4	false	false	adding $id grows instance size from 144 to 152
+JDK27	noncompact	ZGC	mc-like-40	240	248	238	2	240	4	false	false	adding $id grows instance size from 240 to 248
+JDK27	noncompact	ZGC	mc-like-56	344	352	341	3	344	4	false	false	adding $id grows instance size from 344 to 352

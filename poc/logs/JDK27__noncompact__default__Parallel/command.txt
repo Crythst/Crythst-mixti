@@ -1,0 +1,11 @@
+/usr/lib/jvm/java-27-openjdk/bin/java
+-javaagent:/home/mikaple/Projects/Crythst-mixti/poc/build/poc-agent.jar
+--add-exports
+java.base/jdk.internal.misc=ALL-UNNAMED
+-XX:ErrorFile=/home/mikaple/Projects/Crythst-mixti/poc/logs/JDK27__noncompact__default__Parallel/hs_err_pid%p.log
+-XX:-UseCompactObjectHeaders
+-XX:+UseParallelGC
+-Xmx256m
+-cp
+/home/mikaple/Projects/Crythst-mixti/poc/build/classes
+poc.PocMain

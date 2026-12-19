@@ -1,0 +1,11 @@
+/usr/lib/jvm/java-27-openjdk/bin/java
+-javaagent:/home/mikaple/Projects/Crythst-mixti/poc/build/poc-agent.jar
+--add-exports
+java.base/jdk.internal.misc=ALL-UNNAMED
+-XX:+UseZGC
+-Xmx256m
+-XX:ZCollectionInterval=0.05
+-XX:ZCollectionIntervalMinor=0.05
+-cp
+/home/mikaple/Projects/Crythst-mixti/poc/build/classes:/home/mikaple/Projects/Crythst-mixti/build/classes/java/main
+poc.stage3.ControlTailZeroMain

@@ -1,0 +1,13 @@
+/usr/lib/jvm/java-27-openjdk/bin/java
+-javaagent:/home/mikaple/Projects/Crythst-mixti/poc/build/poc-agent.jar
+--add-exports
+java.base/jdk.internal.misc=ALL-UNNAMED
+-XX:ErrorFile=/home/mikaple/Projects/Crythst-mixti/poc/logs/JDK27__noncompact__interpreted__ZGC/hs_err_pid%p.log
+-XX:-UseCompactObjectHeaders
+-Xint
+-XX:+UseZGC
+-Xmx256m
+-XX:ZCollectionInterval=0.05
+-cp
+/home/mikaple/Projects/Crythst-mixti/poc/build/classes
+poc.PocMain
