@@ -18,6 +18,30 @@ public final class AsmUtil implements Opcodes {
     public static final String OBJECT = "java/lang/Object";
     public static final String STRING = "java/lang/String";
     public static final String CLASS = "java/lang/Class";
+    public static final String SPONGE_CI = "org/spongepowered/asm/mixin/injection/callback/CallbackInfo";
+    public static final String SPONGE_CIR = "org/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable";
+    public static final String OUR_CI = "io/mikaple/mixti/callback/CallbackInfo";
+    public static final String OUR_CIR = "io/mikaple/mixti/callback/CallbackInfoReturnable";
+
+    /** Rewrites Sponge callback types in a method descriptor to Mixti's callbacks. */
+    public static String remapCallbacks(String desc) {
+        if (desc == null || desc.indexOf("org/spongepowered/asm/mixin/injection/callback/") < 0) {
+            return desc;
+        }
+        return desc
+                .replace("L" + SPONGE_CIR + ";", "L" + OUR_CIR + ";")
+                .replace("L" + SPONGE_CI + ";", "L" + OUR_CI + ";");
+    }
+
+    public static String remapCallbackOwner(String owner) {
+        if (SPONGE_CIR.equals(owner)) {
+            return OUR_CIR;
+        }
+        if (SPONGE_CI.equals(owner)) {
+            return OUR_CI;
+        }
+        return owner;
+    }
 
     private AsmUtil() {
     }
@@ -235,43 +259,73 @@ public final class AsmUtil implements Opcodes {
     /** ClassWriter that uses the target ClassLoader for frame computation and falls back to Object. */
     public static final class SafeClassWriter extends ClassWriter {
         private final ClassLoader loader;
+        private final java.util.Map<String, TypeInfo> infoCache = new java.util.HashMap<>();
 
         public SafeClassWriter(ClassLoader loader, int flags) {
             super(flags);
             this.loader = loader;
         }
 
-        @Override
-        protected String getCommonSuperClass(String type1, String type2) {
-            Class<?> c1 = load(type1);
-            Class<?> c2 = load(type2);
-            if (c1 == null || c2 == null) {
-                return OBJECT;
-            }
-            if (c1.isAssignableFrom(c2)) {
-                return type1;
-            }
-            if (c2.isAssignableFrom(c1)) {
-                return type2;
-            }
-            if (c1.isInterface() || c2.isInterface()) {
-                return OBJECT;
-            }
-            do {
-                c1 = c1.getSuperclass();
-                if (c1 == null) {
-                    return OBJECT;
-                }
-            } while (!c1.isAssignableFrom(c2));
-            return c1.getName().replace('.', '/');
+        private record TypeInfo(String name, String superName, java.util.List<String> interfaces, boolean isInterface) {
         }
 
-        private Class<?> load(String internalName) {
-            try {
-                return Class.forName(internalName.replace('/', '.'), false, loader);
-            } catch (Throwable t) {
-                return null;
+        private TypeInfo info(String internalName) {
+            if (infoCache.containsKey(internalName)) {
+                return infoCache.get(internalName);
             }
+            TypeInfo info = null;
+            String resource = internalName + ".class";
+            try (java.io.InputStream in = loader == null
+                    ? ClassLoader.getSystemResourceAsStream(resource)
+                    : loader.getResourceAsStream(resource)) {
+                if (in != null) {
+                    org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(in);
+                    org.objectweb.asm.Opcodes.class.getName(); // keep opcodes linked
+                    info = new TypeInfo(reader.getClassName(), reader.getSuperName(),
+                            java.util.Arrays.asList(reader.getInterfaces()),
+                            (reader.getAccess() & Opcodes.ACC_INTERFACE) != 0);
+                }
+            } catch (Throwable ignored) {
+            }
+            infoCache.put(internalName, info);
+            return info;
+        }
+
+        private boolean isAssignableFrom(String target, String source) {
+            if (target.equals(source)) return true;
+            if (OBJECT.equals(target)) return true;
+            if (source == null) return false;
+            TypeInfo info = info(source);
+            if (info == null) return false;
+            for (String iface : info.interfaces()) {
+                if (isAssignableFrom(target, iface)) return true;
+            }
+            return info.superName() != null && isAssignableFrom(target, info.superName());
+        }
+
+        @Override
+        protected String getCommonSuperClass(String type1, String type2) {
+            if (type1 == null || type2 == null) return OBJECT;
+            if (type1.equals(type2)) return type1;
+            if (type1.startsWith("[") || type2.startsWith("[")) {
+                return OBJECT;
+            }
+            if (isAssignableFrom(type1, type2)) return type1;
+            if (isAssignableFrom(type2, type1)) return type2;
+            TypeInfo info1 = info(type1);
+            TypeInfo info2 = info(type2);
+            if (info1 == null || info2 == null || info1.isInterface() || info2.isInterface()) {
+                return OBJECT;
+            }
+            String current = info1.superName();
+            while (current != null) {
+                if (isAssignableFrom(current, type2)) {
+                    return current;
+                }
+                TypeInfo info = info(current);
+                current = info == null ? null : info.superName();
+            }
+            return OBJECT;
         }
     }
 }

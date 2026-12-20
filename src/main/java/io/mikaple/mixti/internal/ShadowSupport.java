@@ -7,6 +7,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -37,6 +38,7 @@ public final class ShadowSupport {
     private static final ConcurrentHashMap<AutoFieldKey, ResolvedField> AUTO_FIELDS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<MethodKey, Invoker> METHODS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<AutoMethodKey, Invoker> AUTO_METHODS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<SpecialKey, MethodHandle> SPECIAL_METHODS = new ConcurrentHashMap<>();
 
     private static final ReferenceQueue<Object> SIDE_QUEUE = new ReferenceQueue<>();
     private static final Map<WeakKey, ConcurrentHashMap<String, Object>> SIDE = new HashMap<>();
@@ -54,6 +56,109 @@ public final class ShadowSupport {
         }
     }
 
+    /**
+     * Resolves a class by internal name through an anchor class's class loader.
+     * Used by generated helpers when the target class is package-private and
+     * cannot be referenced directly from the helper class.
+     */
+    public static Class<?> resolveClass(String internalName, Class<?> anchor) {
+        String binaryName = internalName.replace('/', '.');
+        ClassLoader loader = anchor != null ? anchor.getClassLoader() : null;
+        if (loader == null) {
+            loader = Thread.currentThread().getContextClassLoader();
+        }
+        try {
+            return Class.forName(binaryName, false, loader);
+        } catch (ClassNotFoundException e) {
+            try {
+                ClassLoader context = Thread.currentThread().getContextClassLoader();
+                if (context != null && context != loader) {
+                    return Class.forName(binaryName, false, context);
+                }
+            } catch (ClassNotFoundException ignored) {
+            }
+            throw new MixtiException("Unable to resolve class " + binaryName, e);
+        }
+    }
+
+    /** Invokes a default (super) interface method on a target instance. */
+    public static Object invokeSuperDefault(Object target, Class<?> iface, String name,
+                                            String desc, Object[] args) {
+        try {
+            MethodType type = MethodType.fromMethodDescriptorString(desc, iface.getClassLoader());
+            MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(iface, MethodHandles.lookup());
+            MethodHandle handle = lookup.findSpecial(iface, name, type, iface).bindTo(target);
+            return handle.invokeWithArguments(args);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            if (t instanceof Error err) throw err;
+            throw new RuntimeException("Failed to invoke default interface method " + iface.getName()
+                    + "." + name + desc, t);
+        }
+    }
+
+    private record SpecialKey(Class<?> caller, Class<?> owner, String name, String descriptor) {
+    }
+
+    /**
+     * Performs an INVOKESPECIAL-style (non-virtual) call such as {@code super.m()}
+     * or a private method call. Reflection {@link Method#invoke} would dispatch
+     * virtually to an override; MethodHandles.findSpecial preserves the bytecode
+     * dispatch target.
+     */
+    public static Object invokeNonVirtual(Object target, Class<?> caller, Class<?> owner,
+                                          String name, String desc, Object[] args) {
+        SpecialKey key = new SpecialKey(caller, owner, name, desc);
+        MethodHandle handle = SPECIAL_METHODS.get(key);
+        if (handle == null) {
+            try {
+                MethodType type = MethodType.fromMethodDescriptorString(desc, owner.getClassLoader());
+                MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(caller, MethodHandles.lookup());
+                try {
+                    handle = lookup.findSpecial(owner, name, type, caller);
+                } catch (NoSuchMethodException | IllegalAccessException first) {
+                    MethodHandles.Lookup ownerLookup = MethodHandles.privateLookupIn(owner, MethodHandles.lookup());
+                    handle = ownerLookup.findSpecial(owner, name, type, owner);
+                }
+            } catch (Throwable t) {
+                if (t instanceof RuntimeException re) throw re;
+                if (t instanceof Error err) throw err;
+                throw new RuntimeException("Failed to resolve non-virtual method " + owner.getName()
+                        + "." + name + desc + " from " + caller.getName(), t);
+            }
+            MethodHandle existing = SPECIAL_METHODS.putIfAbsent(key, handle);
+            if (existing != null) handle = existing;
+        }
+        try {
+            return handle.bindTo(target).invokeWithArguments(args);
+        } catch (Throwable t) {
+            throw sneakyThrow(t);
+        }
+    }
+
+    /** Invokes a superclass method on a target instance (helper `super.m(...)` calls). */
+    public static Object invokeSuper(Object target, Class<?> owner, String name,
+                                     String desc, Object[] args) {
+        try {
+            MethodType type = MethodType.fromMethodDescriptorString(desc, owner.getClassLoader());
+            MethodHandle handle;
+            try {
+                MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(owner, MethodHandles.lookup());
+                handle = lookup.findSpecial(owner, name, type, owner).bindTo(target);
+            } catch (IllegalAccessException | NoSuchMethodException | ClassCastException first) {
+                Class<?> caller = target.getClass();
+                MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(caller, MethodHandles.lookup());
+                handle = lookup.findSpecial(owner, name, type, caller).bindTo(target);
+            }
+            return handle.invokeWithArguments(args);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            if (t instanceof Error err) throw err;
+            throw new RuntimeException("Failed to invoke superclass method " + owner.getName()
+                    + "." + name + desc, t);
+        }
+    }
+
     // ------------------------------------------------------------------
     // Shadow / side fields
     // ------------------------------------------------------------------
@@ -61,11 +166,12 @@ public final class ShadowSupport {
     private record FieldKey(Class<?> owner, String name, boolean isStatic) {
     }
 
-    private record ResolvedField(Class<?> owner, Object staticBase, long offset, Class<?> type) {
+    private record ResolvedField(Class<?> owner, Object staticBase, long offset, Class<?> type, Field reflective) {
     }
 
     public static Object get(Object target, Class<?> owner, String name, boolean isStatic) {
         ResolvedField field = resolveField(owner, name, isStatic);
+        if (field.reflective() != null) return readField(field, isStatic ? null : target);
         Object base = isStatic ? field.staticBase() : target;
         if (base == null) {
             throw new NullPointerException("Cannot read instance shadow field " + owner.getName() + "." + name
@@ -86,6 +192,7 @@ public final class ShadowSupport {
 
     public static void set(Object target, Class<?> owner, String name, boolean isStatic, Object value) {
         ResolvedField field = resolveField(owner, name, isStatic);
+        if (field.reflective() != null) { writeField(field, isStatic ? null : target, value); return; }
         Object base = isStatic ? field.staticBase() : target;
         if (base == null) {
             throw new NullPointerException("Cannot write instance shadow field " + owner.getName() + "." + name
@@ -117,6 +224,7 @@ public final class ShadowSupport {
     public static Object getAuto(Object target, Class<?> owner, String name) {
         ResolvedField field = resolveAutoField(owner, name);
         Object base = field.staticBase() != null ? field.staticBase() : target;
+        if (field.reflective() != null) return readField(field, base);
         if (base == null) {
             throw new NullPointerException("Cannot read instance field " + owner.getName() + "." + name
                     + " from null target");
@@ -127,11 +235,35 @@ public final class ShadowSupport {
     public static void setAuto(Object target, Class<?> owner, String name, Object value) {
         ResolvedField field = resolveAutoField(owner, name);
         Object base = field.staticBase() != null ? field.staticBase() : target;
+        if (field.reflective() != null) { writeField(field, base, value); return; }
         if (base == null) {
             throw new NullPointerException("Cannot write instance field " + owner.getName() + "." + name
                     + " on null target");
         }
         writeField(field, base, value);
+    }
+
+    /** Dynamically invokes an instance method on the target's runtime class (virtual dispatch). */
+    public static Object invokeVirtualAuto(Object target, String name, String descriptor, Object[] args) {
+        if (target == null) {
+            throw new NullPointerException("Cannot invoke virtual method " + name + descriptor + " on null target");
+        }
+        return invokeAuto(target, target.getClass(), name, descriptor, args);
+    }
+
+    /** Stack-order helper for PUTFIELD lowering: (target, value, owner, name). */
+    public static void setAutoValue(Object target, Object value, Class<?> owner, String name) {
+        setAuto(target, owner, name, value);
+    }
+
+    /** Stack-order helper for PUTSTATIC lowering: (value, owner, name). */
+    public static void setAutoStatic(Object value, Class<?> owner, String name) {
+        setAuto(null, owner, name, value);
+    }
+
+    /** Stack-order helper for GETSTATIC lowering: (owner, name). */
+    public static Object getAutoStatic(Class<?> owner, String name) {
+        return getAuto(null, owner, name);
     }
 
     private record AutoFieldKey(Class<?> owner, String name) {
@@ -151,12 +283,22 @@ public final class ShadowSupport {
             boolean isStatic = Modifier.isStatic(field.getModifiers());
             ResolvedField resolved;
             if (isStatic) {
-                Object base = UNSAFE.staticFieldBase(field);
-                long offset = UNSAFE.staticFieldOffset(field);
-                resolved = new ResolvedField(owner, base, offset, field.getType());
+                try {
+                    Object base = UNSAFE.staticFieldBase(field);
+                    long offset = UNSAFE.staticFieldOffset(field);
+                    resolved = new ResolvedField(owner, base, offset, field.getType(), null);
+                } catch (RuntimeException unsupported) {
+                    field.setAccessible(true);
+                    resolved = new ResolvedField(owner, null, 0L, field.getType(), field);
+                }
             } else {
-                long offset = UNSAFE.objectFieldOffset(field);
-                resolved = new ResolvedField(owner, null, offset, field.getType());
+                try {
+                    long offset = UNSAFE.objectFieldOffset(field);
+                    resolved = new ResolvedField(owner, null, offset, field.getType(), null);
+                } catch (RuntimeException unsupported) {
+                    if (!field.trySetAccessible()) throw unsupported;
+                    resolved = new ResolvedField(owner, null, 0L, field.getType(), field);
+                }
             }
             AUTO_FIELDS.putIfAbsent(key, resolved);
             return resolved;
@@ -182,6 +324,15 @@ public final class ShadowSupport {
     }
 
     private static Object readField(ResolvedField field, Object base) {
+        Field reflective = field.reflective();
+        if (reflective != null) {
+            try {
+                Object receiver = Modifier.isStatic(reflective.getModifiers()) ? null : base;
+                return reflective.get(receiver);
+            } catch (IllegalAccessException | IllegalArgumentException e) {
+                throw new MixtiException("Unable to read field " + field.owner().getName(), e);
+            }
+        }
         Class<?> type = field.type();
         long offset = field.offset();
         if (type == boolean.class) return UNSAFE.getBoolean(base, offset);
@@ -196,6 +347,16 @@ public final class ShadowSupport {
     }
 
     private static void writeField(ResolvedField field, Object base, Object value) {
+        Field reflective = field.reflective();
+        if (reflective != null) {
+            try {
+                Object receiver = Modifier.isStatic(reflective.getModifiers()) ? null : base;
+                reflective.set(receiver, value);
+                return;
+            } catch (IllegalAccessException | IllegalArgumentException e) {
+                throw new MixtiException("Unable to write field " + field.owner().getName(), e);
+            }
+        }
         Class<?> type = field.type();
         long offset = field.offset();
         if (type == boolean.class) {
@@ -224,15 +385,53 @@ public final class ShadowSupport {
         AutoMethodKey key = new AutoMethodKey(owner, name, descriptor);
         Invoker invoker = AUTO_METHODS.get(key);
         if (invoker == null) {
-            Method method = findMethodAny(owner, name, descriptor);
-            if (method == null) {
-                throw new MixtiException("Invoker method " + owner.getName() + "." + name + descriptor
-                        + " does not exist");
+            if ("<init>".equals(name)) {
+                Constructor<?> ctor = findConstructor(owner, descriptor);
+                if (ctor == null) {
+                    throw new MixtiException("Invoker constructor " + owner.getName() + descriptor
+                            + " does not exist");
+                }
+                invoker = makeConstructorInvoker(owner, ctor);
+            } else {
+                Method method = findMethodAny(owner, name, descriptor);
+                if (method == null) {
+                    throw new MixtiException("Invoker method " + owner.getName() + "." + name + descriptor
+                            + " does not exist");
+                }
+                invoker = makeInvoker(owner, method);
             }
-            invoker = makeInvoker(owner, method);
             AUTO_METHODS.putIfAbsent(key, invoker);
         }
         return invokeInvoker(invoker, target, args);
+    }
+
+    private static Constructor<?> findConstructor(Class<?> owner, String descriptor) {
+        MethodType mt = MethodType.fromMethodDescriptorString(descriptor, owner.getClassLoader());
+        try {
+            return owner.getDeclaredConstructor(mt.parameterArray());
+        } catch (NoSuchMethodException e) {
+            return null;
+        }
+    }
+
+    private static Invoker makeConstructorInvoker(Class<?> owner, Constructor<?> ctor) {
+        boolean accessible;
+        try {
+            accessible = ctor.trySetAccessible();
+        } catch (RuntimeException e) {
+            accessible = false;
+        }
+        if (accessible) {
+            return new Invoker(null, ctor, null, false);
+        }
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(owner, MethodHandles.lookup());
+            MethodType ctorType = MethodType.methodType(void.class, ctor.getParameterTypes());
+            MethodHandle handle = lookup.findConstructor(owner, ctorType);
+            return new Invoker(null, ctor, handle, false);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new MixtiException("Constructor " + owner.getName() + " is not accessible", e);
+        }
     }
 
     private record AutoMethodKey(Class<?> owner, String name, String descriptor) {
@@ -272,22 +471,37 @@ public final class ShadowSupport {
         try {
             ResolvedField resolved;
             if (isStatic) {
-                Object base = UNSAFE.staticFieldBase(field);
-                long offset = UNSAFE.staticFieldOffset(field);
-                resolved = new ResolvedField(owner, base, offset, field.getType());
+                try {
+                    Object base = UNSAFE.staticFieldBase(field);
+                    long offset = UNSAFE.staticFieldOffset(field);
+                    resolved = new ResolvedField(owner, base, offset, field.getType(), null);
+                } catch (RuntimeException unsupported) {
+                    field.setAccessible(true);
+                    resolved = new ResolvedField(owner, null, 0L, field.getType(), field);
+                }
             } else {
-                long offset = UNSAFE.objectFieldOffset(field);
-                resolved = new ResolvedField(owner, null, offset, field.getType());
+                try {
+                    long offset = UNSAFE.objectFieldOffset(field);
+                    resolved = new ResolvedField(owner, null, offset, field.getType(), null);
+                } catch (RuntimeException unsupported) {
+                    if (!field.trySetAccessible()) throw unsupported;
+                    resolved = new ResolvedField(owner, null, 0L, field.getType(), field);
+                }
             }
             FIELDS.putIfAbsent(key, resolved);
             return resolved;
         } catch (RuntimeException e) {
-            // Some JVMs require accessibility before exposing an offset.
+            // Some JVMs require accessibility before exposing an offset. Records
+            // reject Unsafe offsets entirely, so fall back to reflection too.
             try {
-                field.setAccessible(true);
-                long offset = isStatic ? UNSAFE.staticFieldOffset(field) : UNSAFE.objectFieldOffset(field);
-                Object base = isStatic ? UNSAFE.staticFieldBase(field) : null;
-                ResolvedField resolved = new ResolvedField(owner, base, offset, field.getType());
+                if (!field.trySetAccessible()) throw e;
+                ResolvedField resolved;
+                if (isStatic) {
+                    resolved = new ResolvedField(owner, null, 0L, field.getType(), field);
+                } else {
+                    long offset = UNSAFE.objectFieldOffset(field);
+                    resolved = new ResolvedField(owner, null, offset, field.getType(), null);
+                }
                 FIELDS.putIfAbsent(key, resolved);
                 return resolved;
             } catch (RuntimeException ignored) {
@@ -331,6 +545,11 @@ public final class ShadowSupport {
             map = SIDE.get(new WeakKey(target));
         }
         return map == null ? null : map.get(key);
+    }
+
+    /** Stack-order helper for PUTFIELD lowering on mixin side fields. */
+    public static void setSideValue(Object target, Object value, String mixin, String field) {
+        setSide(target, mixin, field, value);
     }
 
     public static void setSide(Object target, String mixin, String field, Object value) {
@@ -407,7 +626,7 @@ public final class ShadowSupport {
     private record MethodKey(Class<?> owner, String name, String descriptor, boolean isStatic) {
     }
 
-    private record Invoker(Method method, MethodHandle handle, boolean isStatic) {
+    private record Invoker(Method method, Constructor<?> constructor, MethodHandle handle, boolean isStatic) {
     }
 
     public static Object invoke(Object target, Class<?> owner, String name, String descriptor,
@@ -441,12 +660,12 @@ public final class ShadowSupport {
             accessible = false;
         }
         if (accessible) {
-            return new Invoker(method, null, isStatic);
+            return new Invoker(method, null, null, isStatic);
         }
         try {
             MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(owner, MethodHandles.lookup());
             MethodHandle handle = lookup.unreflect(method);
-            return new Invoker(method, handle, isStatic);
+            return new Invoker(method, null, handle, isStatic);
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw new MixtiException("Method " + owner.getName() + "." + method.getName()
                     + " is not accessible", e);
@@ -455,6 +674,12 @@ public final class ShadowSupport {
 
     private static Object invokeInvoker(Invoker invoker, Object target, Object[] args) {
         try {
+            if (invoker.constructor() != null) {
+                if (invoker.handle() != null) {
+                    return invoker.handle().invokeWithArguments(args);
+                }
+                return invoker.constructor().newInstance(args);
+            }
             if (invoker.handle() != null) {
                 if (invoker.isStatic()) {
                     return invoker.handle().invokeWithArguments(args);

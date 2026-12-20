@@ -121,7 +121,7 @@ public final class LoadedSchemaRuntime {
                     throw new MixtiException("Failed to define loaded-schema helper class " + helperInternal, e);
                 }
                 plans.add(new MixinPlan(parsed.definition, helperInternal, targetInternal,
-                        parsed.definition.priority, sequence));
+                        parsed.definition.priority, sequence, "loaded-schema:" + targetInternal));
             }
             ShadowSchemaGenerator.Result schema = ShadowSchemaGenerator.generate(
                     targetInternal, temp.targetBytes, plans, targetClass.getClassLoader());

@@ -26,6 +26,9 @@ public final class MixinDefinition {
     public final Map<String, HandlerInfo> handlers = new LinkedHashMap<>();
     public final List<InjectionSpec> injections = new ArrayList<>();
     public final List<AccessorSpec> accessors = new ArrayList<>();
+    public final Map<String, ExpressionDefinition> expressionDefinitions = new LinkedHashMap<>();
+    public final java.util.Set<String> overwriteMethods = new java.util.LinkedHashSet<>();
+    public boolean hasConstructorInit;
 
     public enum Kind {
         INJECT,
@@ -61,6 +64,14 @@ public final class MixinDefinition {
         public String namespace = "";
     }
 
+    public static final class ExpressionDefinition {
+        public String id;
+        public final List<Type> types = new ArrayList<>();
+        public final List<String> fields = new ArrayList<>();
+        public final List<LocalSugar> locals = new ArrayList<>();
+        public final List<String> methods = new ArrayList<>();
+    }
+
     public static final class HandlerInfo {
         public String key;
         public String name;
@@ -68,7 +79,9 @@ public final class MixinDefinition {
         public boolean isStatic;
         public int access;
         public MethodNode node;
+        public final List<String> expressions = new ArrayList<>();
         public final Map<Integer, LocalSugar> localSugars = new LinkedHashMap<>();
+        public final Map<Integer, Type> genericParamTypes = new LinkedHashMap<>();
         public final Map<Integer, ShareSugar> shareSugars = new LinkedHashMap<>();
         public final Map<Integer, Boolean> cancellableParams = new LinkedHashMap<>();
 
@@ -107,7 +120,14 @@ public final class MixinDefinition {
         public String id = "";
         public String slice = "";
         public String[] args = new String[0];
+        public int opcode = -1;
         public ConstantSpec constant;
+        public SliceSpec sliceSpec;
+
+        public static final class SliceSpec {
+            public AtSpec from = new AtSpec();
+            public AtSpec to = new AtSpec();
+        }
     }
 
     public static final class InjectionSpec {
@@ -116,12 +136,14 @@ public final class MixinDefinition {
         public List<AtSpec> ats = new ArrayList<>();
         public HandlerInfo handler;
         public boolean cancellable;
+        public boolean localCapture;
         public int index = -1;
         public boolean argsOnly;
         public int ordinal = -1;
         public List<String> names = List.of();
         public List<ConstantSpec> constants = new ArrayList<>();
         public int order = 1000;
+        public boolean require = true;
         public String annotationDesc;
     }
 

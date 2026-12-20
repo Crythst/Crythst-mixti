@@ -24,7 +24,7 @@ public @interface Mixti {
     String[] targets() default {};
 
     /**
-     * Mixin priority. Mixins with a larger priority are applied first.
+     * Mixin priority. Lower priorities are applied first (Sponge Mixin ordering).
      * The default matches SpongePowered Mixin.
      */
     int priority() default 1000;

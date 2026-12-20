@@ -1,29 +1,51 @@
 package io.mikaple.mixti.callback;
 
+import java.lang.reflect.Field;
+
 /**
  * Cancellation handle passed to injector methods.
+ *
+ * <p>Extends Sponge Mixin's {@code CallbackInfo} so a handler callback can be
+ * passed to third-party helper methods that were compiled against Sponge's
+ * callback type even when the Sponge Mixin engine itself is not installed.</p>
  */
-public class CallbackInfo {
-    private final boolean cancellable;
-    private boolean cancelled;
+public class CallbackInfo extends org.spongepowered.asm.mixin.injection.callback.CallbackInfo {
+    private static final Field CANCELLED_FIELD = findCancelledField();
 
     public CallbackInfo(boolean cancellable) {
-        this.cancellable = cancellable;
+        super("mixti", cancellable);
     }
 
-    /** Cancels the target method, if this callback was declared cancellable. */
-    public void cancel() {
-        if (!cancellable) {
-            throw new IllegalStateException("CallbackInfo is not cancellable");
+    /** Marks the callback as cancelled even when it was not declared cancellable. */
+    protected void markCancelled() {
+        setCancelled(this);
+    }
+
+    static void setCancelled(org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        if (CANCELLED_FIELD != null) {
+            try {
+                CANCELLED_FIELD.setBoolean(info, true);
+                return;
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException("Unable to mark CallbackInfo cancelled", e);
+            }
         }
-        this.cancelled = true;
+        // Fallback for uncommon Sponge implementations.
+        try {
+            info.cancel();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("CallbackInfo is not cancellable", e);
+        }
     }
 
-    public boolean isCancelled() {
-        return cancelled;
-    }
-
-    public boolean isCancellable() {
-        return cancellable;
+    private static Field findCancelledField() {
+        try {
+            Field field = org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class
+                    .getDeclaredField("cancelled");
+            field.setAccessible(true);
+            return field;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 }

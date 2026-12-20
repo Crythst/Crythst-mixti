@@ -2,6 +2,7 @@ package io.mikaple.mixti.shadow.loaded;
 
 import io.mikaple.mixti.MixtiException;
 import io.mikaple.mixti.internal.AsmUtil;
+import io.mikaple.mixti.internal.HelperGenerator;
 import io.mikaple.mixti.internal.MixinDefinition;
 import io.mikaple.mixti.internal.MixinPlan;
 import io.mikaple.mixti.internal.TargetTransformer;
@@ -73,13 +74,14 @@ final class ShadowSchemaGenerator implements Opcodes {
         }
 
         List<MixinPlan> ordered = new ArrayList<>(plans);
-        ordered.sort(Comparator.comparingInt(MixinPlan::priority).reversed()
+        ordered.sort(Comparator.comparingInt(MixinPlan::priority)
                 .thenComparingLong(MixinPlan::sequence));
         TargetTransformer.SchemaOps schema = new TargetTransformer.SchemaOps();
         for (MixinPlan plan : ordered) {
-            schema.addFromMixin(plan.definition(), plan);
+            schema.addFromMixin(plan.definition(), plan, targetInternalName);
         }
-        schema.applyToShadow(shadow, Type.getObjectType(targetInternalName), target);
+        Type selfType = HelperGenerator.helperSelfType(targetInternalName, loader);
+        schema.applyToShadow(shadow, Type.getObjectType(targetInternalName), target, selfType);
 
         ClassWriter cw = new AsmUtil.SafeClassWriter(loader, ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
         shadow.accept(cw);

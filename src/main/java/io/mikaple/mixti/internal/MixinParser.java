@@ -57,6 +57,12 @@ public final class MixinParser implements Opcodes {
     private static final String SUGAR_LOCAL = "Lcom/llamalad7/mixinextras/sugar/Local;";
     private static final String SUGAR_SHARE = "Lcom/llamalad7/mixinextras/sugar/Share;";
     private static final String SUGAR_CANCELLABLE = "Lcom/llamalad7/mixinextras/sugar/Cancellable;";
+    private static final String MIXIN_EXTRAS_EXPRESSION =
+            "Lcom/llamalad7/mixinextras/expression/Expression;";
+    private static final String MIXIN_EXTRAS_DEFINITION =
+            "Lcom/llamalad7/mixinextras/expression/Definition;";
+    private static final String MIXIN_EXTRAS_DEFINITIONS =
+            "Lcom/llamalad7/mixinextras/expression/Definitions;";
 
     private MixinParser() {
     }
@@ -93,6 +99,9 @@ public final class MixinParser implements Opcodes {
             throw new MixtiException("@Mixti on " + def.mixinInternalName.replace('/', '.')
                     + " does not declare any target class");
         }
+
+        parseExpressionDefinitions(def, classNode.visibleAnnotations);
+        parseExpressionDefinitions(def, classNode.invisibleAnnotations);
 
         for (FieldNode field : classNode.fields) {
             boolean shadow = hasAnnotation(field.visibleAnnotations, SHADOW)
@@ -143,6 +152,7 @@ public final class MixinParser implements Opcodes {
                 spec.ats.add(parseAt(at, AT_OURS));
                 spec.cancellable = booleanValue(ann, "cancellable", false);
                 spec.handler = handler;
+                spec.require = booleanValue(ann, "require", true);
                 def.injections.add(spec);
             }
             ann = findAnnotationBoth(method.visibleAnnotations, method.invisibleAnnotations, SPONGE_INJECT);
@@ -155,7 +165,11 @@ public final class MixinParser implements Opcodes {
                     spec.ats.add(parseAt(at, SPONGE_AT));
                 }
                 spec.cancellable = booleanValue(ann, "cancellable", false);
+                Object localsVal = value(ann, "locals");
+                spec.localCapture = containsCapture(localsVal);
                 spec.handler = handler;
+                attachSlices(ann, spec);
+                spec.require = booleanValue(ann, "require", true);
                 def.injections.add(spec);
             }
 
@@ -167,6 +181,7 @@ public final class MixinParser implements Opcodes {
                 spec.methods = stringValues(ann, "method");
                 spec.ats.add(parseAt(annotationValue(ann, "at"), AT_OURS));
                 spec.handler = handler;
+                spec.require = booleanValue(ann, "require", true);
                 def.injections.add(spec);
             }
             ann = findAnnotationBoth(method.visibleAnnotations, method.invisibleAnnotations, SPONGE_REDIRECT);
@@ -177,17 +192,21 @@ public final class MixinParser implements Opcodes {
                 spec.methods = stringValues(ann, "method");
                 spec.ats.add(parseAt(firstAnnotationValue(ann, "at"), SPONGE_AT));
                 spec.handler = handler;
+                attachSlices(ann, spec);
+                spec.require = booleanValue(ann, "require", true);
                 def.injections.add(spec);
             }
 
             ann = findAnnotationBoth(method.visibleAnnotations, method.invisibleAnnotations, OVERWRITE);
             if (ann == null) ann = findAnnotationBoth(method.visibleAnnotations, method.invisibleAnnotations, SPONGE_OVERWRITE);
             if (ann != null) {
+                def.overwriteMethods.add(key);
                 MixinDefinition.InjectionSpec spec = new MixinDefinition.InjectionSpec();
                 spec.kind = MixinDefinition.Kind.OVERWRITE;
                 spec.annotationDesc = OVERWRITE;
                 spec.methods = stringValues(ann, "method");
                 spec.handler = handler;
+                spec.require = booleanValue(ann, "require", true);
                 def.injections.add(spec);
             }
 
@@ -220,6 +239,8 @@ public final class MixinParser implements Opcodes {
                 spec.argsOnly = booleanValue(ann, "argsOnly", false);
                 spec.names = stringValues(ann, "name");
                 spec.handler = handler;
+                attachSlices(ann, spec);
+                spec.require = booleanValue(ann, "require", true);
                 def.injections.add(spec);
             }
             ann = findAnnotationBoth(method.visibleAnnotations, method.invisibleAnnotations, SPONGE_MODIFY_ARG);
@@ -231,6 +252,8 @@ public final class MixinParser implements Opcodes {
                 spec.ats.add(parseAt(firstAnnotationValue(ann, "at"), SPONGE_AT));
                 spec.index = intValue(ann, "index", -1);
                 spec.handler = handler;
+                attachSlices(ann, spec);
+                spec.require = booleanValue(ann, "require", true);
                 def.injections.add(spec);
             }
             ann = findAnnotationBoth(method.visibleAnnotations, method.invisibleAnnotations, SPONGE_MODIFY_ARGS);
@@ -241,6 +264,7 @@ public final class MixinParser implements Opcodes {
                 spec.methods = stringValues(ann, "method");
                 spec.ats.add(parseAt(firstAnnotationValue(ann, "at"), SPONGE_AT));
                 spec.handler = handler;
+                spec.require = booleanValue(ann, "require", true);
                 def.injections.add(spec);
             }
             ann = findAnnotationBoth(method.visibleAnnotations, method.invisibleAnnotations, SPONGE_MODIFY_CONSTANT);
@@ -253,10 +277,37 @@ public final class MixinParser implements Opcodes {
                     spec.constants.add(parseConstant(c));
                 }
                 spec.handler = handler;
+                attachSlices(ann, spec);
+                spec.require = booleanValue(ann, "require", true);
                 def.injections.add(spec);
             }
         }
+        def.hasConstructorInit = hasConstructorInit(classNode);
         return def;
+    }
+
+    private static boolean hasConstructorInit(ClassNode classNode) {
+        for (MethodNode m : classNode.methods) {
+            if (!m.name.equals("<init>") || m.instructions == null) continue;
+            boolean afterSuper = false;
+            boolean writesOwnField = false;
+            for (org.objectweb.asm.tree.AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (!afterSuper) {
+                    if (insn instanceof org.objectweb.asm.tree.MethodInsnNode mi
+                            && mi.getOpcode() == INVOKESPECIAL && mi.name.equals("<init>")) {
+                        afterSuper = true;
+                    }
+                    continue;
+                }
+                if (insn.getOpcode() == RETURN || insn.getOpcode() == ATHROW) break;
+                if (insn instanceof org.objectweb.asm.tree.FieldInsnNode f
+                        && (f.getOpcode() == PUTFIELD || f.getOpcode() == PUTSTATIC)) {
+                    writesOwnField = true;
+                }
+            }
+            if (writesOwnField) return true;
+        }
+        return false;
     }
 
     private static void addMixinExtras(MixinDefinition def, MethodNode method,
@@ -282,6 +333,8 @@ public final class MixinParser implements Opcodes {
         }
         spec.order = intValue(ann, "order", 1000);
         spec.handler = handler;
+        attachSlices(ann, spec);
+        spec.require = booleanValue(ann, "require", true);
         def.injections.add(spec);
     }
 
@@ -328,20 +381,19 @@ public final class MixinParser implements Opcodes {
         info.isStatic = isStatic;
         info.access = method.access;
         info.node = method;
+        parseGenericParameterTypes(method, info.genericParamTypes);
+        AnnotationNode exprAnn = findAnnotationBoth(method.visibleAnnotations, method.invisibleAnnotations,
+                MIXIN_EXTRAS_EXPRESSION);
+        if (exprAnn != null) {
+            info.expressions.addAll(stringValues(exprAnn, "value"));
+        }
+        parseExpressionDefinitions(def, method.visibleAnnotations);
+        parseExpressionDefinitions(def, method.invisibleAnnotations);
         Type[] args = Type.getArgumentTypes(method.desc);
         for (int i = 0; i < args.length; i++) {
             AnnotationNode local = paramAnnotation(method, i, SUGAR_LOCAL);
             if (local != null) {
-                MixinDefinition.LocalSugar sugar = new MixinDefinition.LocalSugar();
-                sugar.argsOnly = booleanValue(local, "argsOnly", false);
-                sugar.ordinal = intValue(local, "ordinal", -1);
-                sugar.index = intValue(local, "index", -1);
-                sugar.names = stringValues(local, "name");
-                Object tv = value(local, "type");
-                if (tv instanceof Type t && t.getSort() != Type.VOID) {
-                    sugar.explicitType = t;
-                }
-                info.localSugars.put(i, sugar);
+                info.localSugars.put(i, parseLocalSugar(local));
                 continue;
             }
             AnnotationNode share = paramAnnotation(method, i, SUGAR_SHARE);
@@ -357,6 +409,193 @@ public final class MixinParser implements Opcodes {
             }
         }
         return info;
+    }
+
+    private static final class SigType {
+        String raw;
+        String desc;
+        final List<String> args = new ArrayList<>();
+    }
+
+    private static void parseGenericParameterTypes(MethodNode method, java.util.Map<Integer, Type> out) {
+        String sig = method.signature;
+        if (sig == null || sig.isEmpty()) return;
+        try {
+            int i = 0;
+            int len = sig.length();
+            if (sig.charAt(i) == '<') {
+                int depth = 0;
+                for (; i < len; i++) {
+                    char c = sig.charAt(i);
+                    if (c == '<') depth++;
+                    else if (c == '>') {
+                        depth--;
+                        if (depth == 0) { i++; break; }
+                    }
+                }
+            }
+            if (i >= len || sig.charAt(i) != '(') return;
+            i++;
+            int param = 0;
+            while (i < len && sig.charAt(i) != ')') {
+                int[] idx = {i};
+                SigType t = parseSigType(sig, idx);
+                i = idx[0];
+                if ("com/llamalad7/mixinextras/sugar/ref/LocalRef".equals(t.raw) && !t.args.isEmpty()) {
+                    Type inner = descriptorType(t.args.get(0));
+                    if (inner != null) out.put(param, inner);
+                }
+                param++;
+            }
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private static Type descriptorType(String desc) {
+        if (desc == null || desc.isEmpty()) return null;
+        if (desc.startsWith("L") && desc.endsWith(";")) {
+            return Type.getObjectType(desc.substring(1, desc.length() - 1));
+        }
+        try {
+            return Type.getType(desc);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static SigType parseSigType(String sig, int[] idxRef) {
+        int i = idxRef[0];
+        char c = sig.charAt(i);
+        SigType result = new SigType();
+        if ("BCDFIJSZ".indexOf(c) >= 0) {
+            result.desc = String.valueOf(c);
+            idxRef[0] = i + 1;
+            return result;
+        }
+        if (c == '[') {
+            idxRef[0] = i + 1;
+            SigType inner = parseSigType(sig, idxRef);
+            result.desc = "[" + inner.desc;
+            return result;
+        }
+        if (c == 'T') {
+            int end = sig.indexOf(';', i);
+            result.desc = "Ljava/lang/Object;";
+            idxRef[0] = end < 0 ? sig.length() : end + 1;
+            return result;
+        }
+        if (c == 'L') {
+            int j = i + 1;
+            StringBuilder raw = new StringBuilder();
+            while (j < sig.length()) {
+                char ch = sig.charAt(j);
+                if (ch == ';' || ch == '<') break;
+                raw.append(ch);
+                j++;
+            }
+            result.raw = raw.toString();
+            result.desc = "L" + result.raw + ";";
+            if (j < sig.length() && sig.charAt(j) == '<') {
+                j++;
+                while (j < sig.length() && sig.charAt(j) != '>') {
+                    char ch = sig.charAt(j);
+                    if (ch == '*') {
+                        result.args.add("Ljava/lang/Object;");
+                        j++;
+                    } else if (ch == '+' || ch == '-') {
+                        j++;
+                        int[] sub = {j};
+                        SigType arg = parseSigType(sig, sub);
+                        result.args.add(arg.desc);
+                        j = sub[0];
+                    } else {
+                        int[] sub = {j};
+                        SigType arg = parseSigType(sig, sub);
+                        result.args.add(arg.desc);
+                        j = sub[0];
+                    }
+                }
+                if (j < sig.length() && sig.charAt(j) == '>') j++;
+            }
+            if (j < sig.length() && sig.charAt(j) == ';') j++;
+            idxRef[0] = j;
+            return result;
+        }
+        throw new IllegalArgumentException("bad signature type " + c);
+    }
+
+    private static MixinDefinition.LocalSugar parseLocalSugar(AnnotationNode local) {
+        MixinDefinition.LocalSugar sugar = new MixinDefinition.LocalSugar();
+        sugar.argsOnly = booleanValue(local, "argsOnly", false);
+        sugar.ordinal = intValue(local, "ordinal", -1);
+        sugar.index = intValue(local, "index", -1);
+        sugar.names = stringValues(local, "name");
+        Object tv = value(local, "type");
+        if (tv instanceof Type t && t.getSort() != Type.VOID) {
+            sugar.explicitType = t;
+        } else if (tv instanceof List<?> list) {
+            for (Object o : list) {
+                if (o instanceof Type t && t.getSort() != Type.VOID) {
+                    sugar.explicitType = t;
+                    break;
+                }
+            }
+        }
+        return sugar;
+    }
+
+    private static void parseExpressionDefinitions(MixinDefinition def, java.util.List<AnnotationNode> annotations) {
+        if (annotations == null) {
+            return;
+        }
+        for (AnnotationNode ann : annotations) {
+            if (MIXIN_EXTRAS_DEFINITIONS.equals(ann.desc)) {
+                Object v = value(ann, "value");
+                if (v instanceof AnnotationNode n) {
+                    parseExpressionDefinition(def, n);
+                } else if (v instanceof List<?> list) {
+                    for (Object o : list) {
+                        if (o instanceof AnnotationNode n) parseExpressionDefinition(def, n);
+                    }
+                }
+            } else if (MIXIN_EXTRAS_DEFINITION.equals(ann.desc)) {
+                parseExpressionDefinition(def, ann);
+            }
+        }
+    }
+
+    private static void parseExpressionDefinition(MixinDefinition def, AnnotationNode ann) {
+        MixinDefinition.ExpressionDefinition d = new MixinDefinition.ExpressionDefinition();
+        d.id = stringValue(ann, "id", "");
+        if (d.id.isEmpty()) {
+            return;
+        }
+        d.types.addAll(classValues(ann, "type"));
+        d.fields.addAll(stringValues(ann, "field"));
+        d.methods.addAll(stringValues(ann, "method"));
+        Object locals = value(ann, "local");
+        if (locals instanceof AnnotationNode n) {
+            d.locals.add(parseLocalSugar(n));
+        } else if (locals instanceof List<?> list) {
+            for (Object o : list) {
+                if (o instanceof AnnotationNode n) d.locals.add(parseLocalSugar(n));
+            }
+        }
+        def.expressionDefinitions.put(d.id, d);
+    }
+
+    private static boolean containsCapture(Object value) {
+        if (value == null) return false;
+        if (value instanceof String s) return s.contains("CAPTURE_");
+        if (value instanceof Object[] arr) {
+            for (Object o : arr) if (containsCapture(o)) return true;
+            return false;
+        }
+        if (value instanceof List<?> list) {
+            for (Object o : list) if (containsCapture(o)) return true;
+            return false;
+        }
+        return String.valueOf(value).contains("CAPTURE_");
     }
 
     private static MixinDefinition.AtSpec parseAt(AnnotationNode at, String expectedDesc) {
@@ -388,14 +627,91 @@ public final class MixinParser implements Opcodes {
             spec.id = stringValue(at, "id", "");
             spec.slice = stringValue(at, "slice", "");
             spec.args = stringValues(at, "args").toArray(new String[0]);
+            spec.opcode = intValue(at, "opcode", -1);
+            if ("CONSTANT".equals(spec.value) && spec.args.length > 0) {
+                spec.constant = parseArgumentConstant(spec.args);
+            }
         }
         if (spec.value.isEmpty()) {
             throw new MixtiException("@At is missing its value (HEAD, RETURN, TAIL or INVOKE)");
         }
-        if (!List.of("HEAD", "RETURN", "TAIL", "INVOKE").contains(spec.value)) {
+        if (!List.of("HEAD", "RETURN", "TAIL", "INVOKE", "INVOKE_ASSIGN", "NEW", "FIELD", "CONSTANT",
+                "LOAD", "STORE", "MIXINEXTRAS:EXPRESSION", "MIXINEXTRAS:EXPRESSION:LAST").contains(spec.value)) {
             throw new MixtiException("Unsupported @At value: " + spec.value);
         }
         return spec;
+    }
+
+    private static void attachSlices(AnnotationNode ann, MixinDefinition.InjectionSpec spec) {
+        List<AnnotationNode> sliceAnns = annotationValues(ann, "slice");
+        if (sliceAnns.isEmpty()) return;
+        List<MixinDefinition.AtSpec.SliceSpec> slices = new ArrayList<>();
+        for (AnnotationNode sliceAnn : sliceAnns) {
+            MixinDefinition.AtSpec.SliceSpec slice = new MixinDefinition.AtSpec.SliceSpec();
+            AnnotationNode from = annotationValue(sliceAnn, "from");
+            AnnotationNode to = annotationValue(sliceAnn, "to");
+            slice.from = from != null ? parseAt(from, SPONGE_AT) : headAt();
+            slice.to = to != null ? parseAt(to, SPONGE_AT) : tailAt();
+            slices.add(slice);
+        }
+        if (spec.ats.isEmpty()) {
+            MixinDefinition.AtSpec at = new MixinDefinition.AtSpec();
+            at.value = "CONSTANT";
+            spec.ats.add(at);
+        }
+        for (MixinDefinition.AtSpec at : spec.ats) {
+            if (at.sliceSpec == null) {
+                // Named slices via @At(slice=...) are rare; single-slice annotations
+                // are by far the common case and apply directly.
+                at.sliceSpec = slices.get(0);
+            }
+        }
+    }
+
+    private static MixinDefinition.AtSpec headAt() {
+        MixinDefinition.AtSpec at = new MixinDefinition.AtSpec();
+        at.value = "HEAD";
+        return at;
+    }
+
+    private static MixinDefinition.AtSpec tailAt() {
+        MixinDefinition.AtSpec at = new MixinDefinition.AtSpec();
+        at.value = "TAIL";
+        return at;
+    }
+
+    private static MixinDefinition.ConstantSpec parseArgumentConstant(String[] args) {
+        MixinDefinition.ConstantSpec spec = new MixinDefinition.ConstantSpec();
+        boolean any = false;
+        for (String raw : args) {
+            String arg = raw.trim();
+            if (arg.isEmpty()) continue;
+            int eq = arg.indexOf('=');
+            String key = eq < 0 ? arg : arg.substring(0, eq).trim();
+            String val = eq < 0 ? "" : arg.substring(eq + 1).trim();
+            switch (key) {
+                case "intValue" -> { spec.hasInt = true; spec.intValue = Integer.parseInt(val); any = true; }
+                case "longValue" -> { spec.hasLong = true; spec.longValue = Long.parseLong(val); any = true; }
+                case "floatValue" -> { spec.hasFloat = true; spec.floatValue = Float.parseFloat(val); any = true; }
+                case "doubleValue" -> { spec.hasDouble = true; spec.doubleValue = Double.parseDouble(val); any = true; }
+                case "stringValue" -> { spec.hasString = true; spec.stringValue = val; any = true; }
+                case "classValue" -> {
+                    String c = val;
+                    if (c.startsWith("L") && c.endsWith(";")) {
+                        spec.classValue = Type.getObjectType(c.substring(1, c.length() - 1));
+                    } else {
+                        spec.classValue = Type.getObjectType(c.replace('.', '/'));
+                    }
+                    spec.hasClass = true;
+                    any = true;
+                }
+                case "nullValue" -> { spec.nullValue = true; any = true; }
+                case "ordinal" -> spec.ordinal = Integer.parseInt(val);
+                default -> {
+                }
+            }
+        }
+        return any ? spec : null;
     }
 
     private static MixinDefinition.ConstantSpec parseConstant(AnnotationNode c) {
@@ -513,7 +829,9 @@ public final class MixinParser implements Opcodes {
 
     public static boolean booleanValue(AnnotationNode a, String name, boolean def) {
         Object v = value(a, name);
-        return v instanceof Boolean b ? b : def;
+        if (v instanceof Boolean b) return b;
+        if (v instanceof Number n) return n.intValue() != 0;
+        return def;
     }
 
     public static int intValue(AnnotationNode a, String name, int def) {

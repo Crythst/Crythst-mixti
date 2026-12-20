@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.ProtectionDomain;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -41,12 +42,17 @@ import java.util.jar.Manifest;
  * are loaded later or have already been loaded.</p>
  */
 public final class MixtiRuntime {
+    public static final String DEFAULT_OWNER = "default";
     private static final Object LOCK = new Object();
     private static final Map<String, CopyOnWriteArrayList<MixinPlan>> PLANS = new ConcurrentHashMap<>();
     private static final AtomicLong SEQUENCE = new AtomicLong();
     private static final java.util.Set<String> REGISTERED_MIXINS = ConcurrentHashMap.newKeySet();
     private static final Map<String, Throwable> TRANSFORM_ERRORS = new ConcurrentHashMap<>();
     private static final java.util.Set<String> SCHEMA_LOADED_CLASSES = ConcurrentHashMap.newKeySet();
+    private static final Map<String, java.util.Set<String>> SCHEMA_OWNERS = new ConcurrentHashMap<>();
+    private static final Map<String, TargetTransformer.RetainedSchema> RETAINED_SCHEMA = new ConcurrentHashMap<>();
+    private static final Map<String, Class<?>> HELPERS = new ConcurrentHashMap<>();
+    private static final Map<String, java.util.Set<String>> OWNER_MIXINS = new ConcurrentHashMap<>();
 
     private static volatile Instrumentation instrumentation;
     private static volatile boolean transformerRegistered;
@@ -57,12 +63,17 @@ public final class MixtiRuntime {
 
     /** Registers a mixin class and applies it immediately to loaded targets. */
     public static void register(Class<?> mixinClass) {
+        register(mixinClass, DEFAULT_OWNER);
+    }
+
+    /** Registers a mixin class under an owner group so it can be removed later. */
+    public static void register(Class<?> mixinClass, String owner) {
         if (mixinClass == null) {
             throw new IllegalArgumentException("mixinClass == null");
         }
         String internalName = mixinClass.getName().replace('.', '/');
         byte[] bytes = readClassBytes(mixinClass.getClassLoader(), internalName);
-        registerParsed(mixinClass, internalName, bytes);
+        registerParsed(mixinClass, mixinClass.getClassLoader(), internalName, bytes, normalizeOwner(owner));
     }
 
     /**
@@ -70,6 +81,11 @@ public final class MixtiRuntime {
      * loaded by this call.
      */
     public static void register(ClassLoader loader, String mixinClassName) {
+        register(loader, mixinClassName, DEFAULT_OWNER);
+    }
+
+    /** Registers a mixin by name under an owner group. */
+    public static void register(ClassLoader loader, String mixinClassName, String owner) {
         if (loader == null) {
             throw new IllegalArgumentException("loader == null");
         }
@@ -78,13 +94,10 @@ public final class MixtiRuntime {
         }
         String internalName = mixinClassName.replace('.', '/');
         byte[] bytes = readClassBytes(loader, internalName);
-        Class<?> mixinClass;
-        try {
-            mixinClass = Class.forName(mixinClassName, false, loader);
-        } catch (ClassNotFoundException e) {
-            throw new MixtiException("Unable to load mixin class " + mixinClassName, e);
-        }
-        registerParsed(mixinClass, internalName, bytes);
+        // Parse from bytes without loading the mixin class: Sponge-style mixin
+        // classes often extend their target, and loading them here would load
+        // the target before its mixin plan exists.
+        registerParsed(null, loader, internalName, bytes, normalizeOwner(owner));
     }
 
     /** Registers several mixins in order. */
@@ -92,6 +105,125 @@ public final class MixtiRuntime {
         for (Class<?> mixinClass : mixinClasses) {
             register(mixinClass);
         }
+    }
+
+    /**
+     * Schema members added to loaded classes are retained as forwarding stubs when
+     * an owner unloads (the JVM forbids deleting methods/interfaces), so every
+     * owner can be unregistered at runtime.
+     */
+    public static boolean canUnregisterOwner(String owner) {
+        return true;
+    }
+
+    /** Returns whether any loaded target class still carries schema members from this owner. */
+    public static boolean hasSchemaMembersForOwner(String owner) {
+        String normalizedOwner = normalizeOwner(owner);
+        for (java.util.Set<String> owners : SCHEMA_OWNERS.values()) {
+            if (owners.contains(normalizedOwner)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void checkUnregisterOwner(String owner) {
+    }
+
+    /**
+     * Removes all mixins belonging to an owner and retransforms every affected
+     * loaded target class from its original bytes. Returns the number of plans removed.
+     */
+    public static int unregisterOwner(String owner) {
+        String normalizedOwner = normalizeOwner(owner);
+        checkUnregisterOwner(normalizedOwner);
+        List<MixinPlan> removed = new ArrayList<>();
+        java.util.Set<String> targets = new java.util.LinkedHashSet<>();
+        for (String targetInternalName : new ArrayList<>(PLANS.keySet())) {
+            CopyOnWriteArrayList<MixinPlan> plans = PLANS.get(targetInternalName);
+            if (plans == null) {
+                continue;
+            }
+            boolean removedAny = false;
+            for (MixinPlan plan : new ArrayList<>(plans)) {
+                if (normalizedOwner.equals(plan.owner()) && plans.remove(plan)) {
+                    removed.add(plan);
+                    removedAny = true;
+                }
+            }
+            if (removedAny) {
+                targets.add(targetInternalName);
+            }
+            if (plans.isEmpty()) {
+                PLANS.remove(targetInternalName, plans);
+            }
+        }
+        if (removed.isEmpty()) {
+            OWNER_MIXINS.remove(normalizedOwner);
+            return 0;
+        }
+        Map<String, Class<?>> removedHelpers = new ConcurrentHashMap<>();
+        for (MixinPlan plan : removed) {
+            String helperBinary = binary(plan.helperInternalName());
+            Class<?> helper = HELPERS.remove(helperBinary);
+            if (helper != null) {
+                removedHelpers.put(helperBinary, helper);
+            }
+            REGISTERED_MIXINS.remove(normalizedOwner + '\0' + plan.definition().mixinInternalName);
+        }
+        OWNER_MIXINS.remove(normalizedOwner);
+        List<String> retransformed = new ArrayList<>();
+        try {
+            if (!targets.isEmpty()) {
+                Instrumentation inst = ensureInstrumentation();
+                for (String targetInternalName : targets) {
+                    retransformLoaded(inst, targetInternalName);
+                    retransformed.add(targetInternalName);
+                }
+            }
+        } catch (RuntimeException | Error failure) {
+            // Roll back the plan/helper/registration mutations and ask the JVM
+            // to re-apply the previous target bytecode so a failed unload never
+            // leaves loaded classes pointing at missing helper methods.
+            for (MixinPlan plan : removed) {
+                PLANS.computeIfAbsent(plan.targetInternalName(), k -> new CopyOnWriteArrayList<>()).add(plan);
+            }
+            HELPERS.putAll(removedHelpers);
+            for (MixinPlan plan : removed) {
+                REGISTERED_MIXINS.add(normalizedOwner + '\0' + plan.definition().mixinInternalName);
+            }
+            OWNER_MIXINS.computeIfAbsent(normalizedOwner, k -> ConcurrentHashMap.newKeySet())
+                    .addAll(removed.stream().map(p -> p.definition().mixinInternalName).toList());
+            try {
+                Instrumentation inst = ensureInstrumentation();
+                for (String targetInternalName : retransformed) {
+                    retransformLoaded(inst, targetInternalName);
+                }
+            } catch (Throwable rollbackFailure) {
+                failure.addSuppressed(rollbackFailure);
+            }
+            throw failure;
+        }
+        return removed.size();
+    }
+
+    /**
+     * Returns a helper class generated by Mixti, or {@code null}. Custom class
+     * loaders use this so game classes can resolve helper classes defined in a
+     * mod's isolated class loader without making that loader the game loader.
+     */
+    public static Class<?> findDefinedClass(String className) {
+        if (className == null) {
+            return null;
+        }
+        Class<?> helper = HELPERS.get(className);
+        if (helper != null) {
+            return helper;
+        }
+        if (className.indexOf('/') >= 0) {
+            return HELPERS.get(className.replace('/', '.'));
+        }
+        return null;
     }
 
     /** Attaches the agent and installs the transformer ahead of time. */
@@ -119,11 +251,62 @@ public final class MixtiRuntime {
         }
     }
 
-    private static void registerParsed(Class<?> mixinClass, String internalName, byte[] bytes) {
-        if (!REGISTERED_MIXINS.add(internalName)) {
+    private static String normalizeOwner(String owner) {
+        return owner == null || owner.isEmpty() ? DEFAULT_OWNER : owner;
+    }
+
+    /**
+     * Enables or disables lenient target transformation. Launchers that load
+     * arbitrary third-party mod binaries enable this so one unsupported mixin
+     * injection cannot prevent the entire target class from being transformed.
+     */
+    public static void setLenient(boolean lenient) {
+        TargetTransformer.setLenient(lenient);
+    }
+
+    /** Returns the target internal name for a registered mixin, or null. */
+    public static String findTargetForMixin(String mixinInternalName) {
+        if (mixinInternalName == null) {
+            return null;
+        }
+        String wanted = mixinInternalName.replace('.', '/');
+        for (CopyOnWriteArrayList<MixinPlan> plans : PLANS.values()) {
+            for (MixinPlan plan : plans) {
+                if (wanted.equals(plan.definition().mixinInternalName)) {
+                    return plan.targetInternalName();
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Returns the generated helper internal name for a mixin applied to a target, or null. */
+    public static String findHelperForMixin(String mixinInternalName, String targetInternalName) {
+        if (mixinInternalName == null) {
+            return null;
+        }
+        String wanted = mixinInternalName.replace('.', '/');
+        for (Map.Entry<String, CopyOnWriteArrayList<MixinPlan>> entry : PLANS.entrySet()) {
+            if (targetInternalName != null && !targetInternalName.equals(entry.getKey())) {
+                continue;
+            }
+            for (MixinPlan plan : entry.getValue()) {
+                if (wanted.equals(plan.definition().mixinInternalName)) {
+                    return plan.helperInternalName();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void registerParsed(Class<?> mixinClass, ClassLoader loader, String internalName,
+                                       byte[] bytes, String owner) {
+        String registeredKey = owner + '\0' + internalName;
+        if (!REGISTERED_MIXINS.add(registeredKey)) {
             return;
         }
         List<MixinPlan> addedPlans = new ArrayList<>();
+        List<String> addedHelpers = new ArrayList<>();
         try {
             Instrumentation inst = ensureInstrumentation();
             MixinDefinition def = MixinParser.parse(internalName, bytes);
@@ -132,24 +315,34 @@ public final class MixtiRuntime {
                 String helperInternalName = def.mixinInternalName + "$Mixti$" + sequence;
                 byte[] helperBytes;
                 try {
-                    helperBytes = HelperGenerator.generate(def, targetInternalName, helperInternalName, mixinClass.getClassLoader());
+                    helperBytes = HelperGenerator.generate(def, targetInternalName, helperInternalName, loader);
                 } catch (RuntimeException e) {
                     throw new MixtiException("Failed to generate helper for "
                             + DescriptorsUtil.binary(def.mixinInternalName) + " -> "
                             + DescriptorsUtil.binary(targetInternalName), e);
                 }
                 try {
-                    MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(mixinClass, MethodHandles.lookup());
-                    lookup.defineClass(helperBytes);
+                    Class<?> helperClass = tryDefineHelper(loader, helperInternalName, helperBytes);
+                    if (helperClass == null) {
+                        Class<?> definitionClass = mixinClass;
+                        if (definitionClass == null) {
+                            definitionClass = Class.forName(DescriptorsUtil.binary(internalName), false, loader);
+                        }
+                        MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(definitionClass, MethodHandles.lookup());
+                        helperClass = lookup.defineClass(helperBytes);
+                    }
+                    HELPERS.put(binary(helperInternalName), helperClass);
+                    addedHelpers.add(binary(helperInternalName));
                 } catch (ReflectiveOperationException | RuntimeException e) {
                     throw new MixtiException("Failed to define helper class " + helperInternalName, e);
                 }
 
-                MixinPlan plan = new MixinPlan(def, helperInternalName, targetInternalName, def.priority, sequence);
+                MixinPlan plan = new MixinPlan(def, helperInternalName, targetInternalName, def.priority, sequence, owner);
                 PLANS.computeIfAbsent(targetInternalName, k -> new CopyOnWriteArrayList<>()).add(plan);
                 addedPlans.add(plan);
-                retransformLoaded(inst, targetInternalName, mixinClass.getClassLoader());
+                retransformLoaded(inst, targetInternalName);
             }
+            OWNER_MIXINS.computeIfAbsent(owner, k -> ConcurrentHashMap.newKeySet()).add(internalName);
         } catch (RuntimeException e) {
             for (MixinPlan plan : addedPlans) {
                 CopyOnWriteArrayList<MixinPlan> list = PLANS.get(plan.targetInternalName());
@@ -157,17 +350,34 @@ public final class MixtiRuntime {
                     list.remove(plan);
                 }
             }
-            REGISTERED_MIXINS.remove(internalName);
+            for (String helper : addedHelpers) {
+                HELPERS.remove(helper);
+            }
+            REGISTERED_MIXINS.remove(registeredKey);
             throw e;
         }
     }
 
-    private static void retransformLoaded(Instrumentation inst, String targetInternalName,
-                                          ClassLoader mixinLoader) {
-        String binaryName = DescriptorsUtil.binary(targetInternalName);
+    private static Class<?> tryDefineHelper(ClassLoader loader, String helperInternalName, byte[] helperBytes) {
+        if (loader == null) {
+            return null;
+        }
+        try {
+            Method method = loader.getClass().getMethod("defineMixtiHelper", String.class, byte[].class);
+            Object result = method.invoke(loader, binary(helperInternalName), helperBytes);
+            return result instanceof Class<?> ? (Class<?>) result : null;
+        } catch (NoSuchMethodException e) {
+            return null;
+        } catch (ReflectiveOperationException e) {
+            throw new MixtiException("Failed to define helper class " + helperInternalName, e);
+        }
+    }
+
+    private static void retransformLoaded(Instrumentation inst, String targetInternalName) {
+        String binaryName = binary(targetInternalName);
         List<Class<?>> targets = new ArrayList<>();
         for (Class<?> c : inst.getAllLoadedClasses()) {
-            if (c.getName().equals(binaryName) && c.getClassLoader() == mixinLoader) {
+            if (!c.isArray() && c.getName().equals(binaryName)) {
                 targets.add(c);
             }
         }
@@ -197,34 +407,60 @@ public final class MixtiRuntime {
                 return null;
             }
             CopyOnWriteArrayList<MixinPlan> plans = PLANS.get(className);
-            if (plans == null || plans.isEmpty()) {
+            TargetTransformer.RetainedSchema retained = RETAINED_SCHEMA.get(className);
+            if ((plans == null || plans.isEmpty()) && (retained == null || retained.isEmpty())) {
                 return null;
             }
             try {
                 boolean retransforming = classBeingRedefined != null;
                 boolean schemaAllowed = retransforming && SCHEMA_LOADED_CLASSES.contains(className);
                 TargetTransformer.TransformResult result = TargetTransformer.transform(
-                        className, classfileBuffer, plans, loader, retransforming, schemaAllowed);
+                        className, classfileBuffer,
+                        plans == null ? Collections.<MixinPlan>emptyList() : plans,
+                        loader, retransforming, schemaAllowed,
+                        retained == null ? TargetTransformer.RetainedSchema.EMPTY : retained);
+                if (result.retainedSchema() != null && !result.retainedSchema().isEmpty()) {
+                    RETAINED_SCHEMA.put(className, result.retainedSchema());
+                }
                 if (!retransforming && result.schemaApplied()) {
                     SCHEMA_LOADED_CLASSES.add(className);
+                    if (result.schemaOwners() != null && !result.schemaOwners().isEmpty()) {
+                        java.util.Set<String> owners = SCHEMA_OWNERS.get(className);
+                        if (owners == null) {
+                            owners = ConcurrentHashMap.newKeySet();
+                            java.util.Set<String> existing = SCHEMA_OWNERS.putIfAbsent(className, owners);
+                            if (existing != null) owners = existing;
+                        }
+                        owners.addAll(result.schemaOwners());
+                    }
                 }
                 if (result.bytes() == classfileBuffer) {
                     return null;
+                }
+                String dumpDir = System.getProperty("mixti.dump");
+                if (dumpDir != null && !dumpDir.isEmpty()) {
+                    try {
+                        Path dir = Path.of(dumpDir);
+                        Files.createDirectories(dir);
+                        Files.write(dir.resolve(className.replace('/', '.') + ".class"), result.bytes());
+                    } catch (IOException ignored) {
+                    }
                 }
                 return result.bytes();
             } catch (Throwable e) {
                 MixtiException wrapped = new MixtiException("Failed to transform target " + className, e);
                 TRANSFORM_ERRORS.put(className, wrapped);
                 if (classBeingRedefined == null) {
-                    // Exceptions thrown from a ClassFileTransformer are ignored by the JVM
-                    // during class loading. Report the failure loudly instead of silently
-                    // loading an untransformed class.
                     System.err.println("[Mixti] " + wrapped.getMessage());
                     wrapped.printStackTrace(System.err);
                 }
                 return null;
             }
         }
+    }
+
+    private static String binary(String internalName) {
+        return internalName.replace('/', '.');
     }
 
     // ------------------------------------------------------------------
